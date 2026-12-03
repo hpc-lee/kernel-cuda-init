@@ -38,8 +38,8 @@ g++ driver.cpp init.o -o run \
 
 | 级别 | 状态 |
 |------|------|
-| level1 (多 shape) | 001-002 完成，003-100 进行中 |
-| level1-oneshape (单 shape) | 001-002 完成，003-100 进行中 |
+| level1 (多 shape) | 001-100 完成 |
+| level1-oneshape (单 shape) | 001-100 完成 |
 
 ## 算子语义
 

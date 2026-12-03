@@ -1,0 +1,135 @@
+#include <torch/torch.h>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+void launch_gpu_implementation(
+    void* output,
+    void* X,
+    void* Wt,
+    int64_t B,
+    int64_t Cin,
+    int64_t D,
+    int64_t H,
+    int64_t W,
+    int64_t Cout);
+
+namespace {
+
+constexpr float kTol = 1e-2f;
+constexpr int kWarmup = 5;
+constexpr int kTrials = 10;
+constexpr float kWeightScale = 0.1111111111f;
+const float kOffsets[] = {0.0f, 10.0f};
+
+
+constexpr int64_t kB = 16;
+constexpr int64_t kCin = 3;
+constexpr int64_t kD = 64;
+constexpr int64_t kH = 64;
+constexpr int64_t kW = 64;
+constexpr int64_t kCout = 64;
+
+const auto kOpts =
+    torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+
+torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
+    auto t = torch::randn(dims, kOpts);
+    if (offset != 0.0f) {
+        t.add_(offset);
+    }
+    return t;
+}
+
+bool verify(float offset) {
+    auto X = input({kB, kCin, kD, kH, kW}, offset);
+    auto Wt = torch::randn({kCout, kCin / 1, 3, 3, 3}, kOpts) * kWeightScale;
+    auto ref = torch::conv3d(X, Wt, torch::Tensor(), at::IntArrayRef({1, 1, 1}), at::IntArrayRef({0, 0, 0}), at::IntArrayRef({1, 1, 1}), 1);
+    auto out = torch::zeros_like(ref);
+    launch_gpu_implementation(
+        out.data_ptr(), X.data_ptr(), Wt.data_ptr(), kB, kCin, kD, kH, kW, kCout);
+    cudaDeviceSynchronize();
+
+    if (torch::allclose(out, ref, kTol, kTol)) {
+        return true;
+    }
+    std::printf("FAIL B=%lld,Cin=%lld,D=%lld,H=%lld,W=%lld,Cout=%lld offset=%g maxdiff=%g\n",
+                (long long)kB, (long long)kCin, (long long)kD, (long long)kH, (long long)kW, (long long)kCout, offset,
+                (out - ref).abs().max().item<float>());
+    return false;
+}
+
+double bench() {
+    auto X = input({kB, kCin, kD, kH, kW}, 0.0f);
+    auto Wt = torch::randn({kCout, kCin / 1, 3, 3, 3}, kOpts) * kWeightScale;
+    auto ref = torch::conv3d(X, Wt, torch::Tensor(), at::IntArrayRef({1, 1, 1}), at::IntArrayRef({0, 0, 0}), at::IntArrayRef({1, 1, 1}), 1);
+    auto out = torch::zeros_like(ref);
+
+    for (int i = 0; i < kWarmup; ++i) {
+    launch_gpu_implementation(
+        out.data_ptr(), X.data_ptr(), Wt.data_ptr(), kB, kCin, kD, kH, kW, kCout);
+    }
+    cudaDeviceSynchronize();
+
+    cudaEvent_t start;
+    cudaEvent_t stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+
+    std::vector<double> times;
+    for (int i = 0; i < kTrials; ++i) {
+        cudaEventRecord(start);
+    launch_gpu_implementation(
+        out.data_ptr(), X.data_ptr(), Wt.data_ptr(), kB, kCin, kD, kH, kW, kCout);
+        cudaEventRecord(stop);
+        cudaEventSynchronize(stop);
+        float ms = 0.0f;
+        cudaEventElapsedTime(&ms, start, stop);
+        times.push_back(ms);
+    }
+
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop);
+
+    std::sort(times.begin(), times.end());
+    const size_t mid = times.size() / 2;
+    return times.size() % 2 == 0 ? 0.5 * (times[mid - 1] + times[mid])
+                                 : times[mid];
+}
+
+void print_bench_line(double ms) {
+    char key[256];
+    char params[512];
+    std::snprintf(key, sizeof(key), "B=%lld,Cin=%lld,D=%lld,H=%lld,W=%lld,Cout=%lld", (long long)kB, (long long)kCin, (long long)kD, (long long)kH, (long long)kW, (long long)kCout);
+    std::snprintf(params, sizeof(params), "{\"B\":%lld,\"Cin\":%lld,\"D\":%lld,\"H\":%lld,\"W\":%lld,\"Cout\":%lld}", (long long)kB, (long long)kCin, (long long)kD, (long long)kH, (long long)kW, (long long)kCout);
+    const long long bytes = (kB * kCin * kD * kH * kW * kCout + kCout * (kCin / 1) * 3 * 3 * 3 + kB * kCout * ((kD + 2 * 0 - 1 * (3 - 1) - 1) / 1 + 1) * ((kH + 2 * 0 - 1 * (3 - 1) - 1) / 1 + 1) * ((kW + 2 * 0 - 1 * (3 - 1) - 1) / 1 + 1)) * 4LL;
+    std::printf(
+        "BENCH_LINE {\"key\":\"%s\",\"e2e_ms\":%.6f,\"params\":%s,"
+        "\"bytes\":%lld,\"ncu_argv\":[\"%lld\",\"%lld\",\"%lld\",\"%lld\",\"%lld\",\"%lld\"]}\n",
+        key, ms, params, bytes, (long long)kB, (long long)kCin, (long long)kD, (long long)kH, (long long)kW, (long long)kCout);
+}
+
+}  // namespace
+
+int main() {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    torch::manual_seed(42);
+    at::globalContext().setAllowTF32CuDNN(false);
+
+    const int total = static_cast<int>(sizeof(kOffsets) / sizeof(kOffsets[0]));
+    int passed = 0;
+    for (float offset : kOffsets) {
+        passed += verify(offset);
+    }
+    if (passed != total) {
+        std::printf("failed: %d/%d checks\n", passed, total);
+        return 1;
+    }
+    std::printf("passed: %d/%d checks\n", passed, total);
+
+    print_bench_line(bench());
+    return 0;
+}

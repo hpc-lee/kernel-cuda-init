@@ -1,0 +1,72 @@
+#include <cstdint>
+#include <cuda_runtime.h>
+
+namespace {
+
+constexpr int64_t kK = 3;
+constexpr int64_t kStride = 1;
+constexpr int64_t kPad = 0;
+constexpr int64_t kDilation = 1;
+constexpr int64_t kGroups = 1;
+constexpr int THREADS = 256;
+
+__global__ void conv1d_067_kernel(
+    const float* __restrict__ X,
+    const float* __restrict__ Wt,
+    float* __restrict__ Y,
+    int64_t B,
+    int64_t Cin,
+    int64_t L,
+    int64_t Cout,
+    int64_t Lout)
+{
+    const int64_t idx =
+        static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx >= B * Cout * Lout) {
+        return;
+    }
+    const int64_t lo = idx % Lout;
+    const int64_t t = idx / Lout;
+    const int64_t co = t % Cout;
+    const int64_t b = t / Cout;
+
+    const int64_t cin_per = Cin / kGroups;
+    const int64_t g = co / (Cout / kGroups);
+
+    const int64_t x_base = (b * Cin + g * cin_per) * L;
+    const int64_t w_base = co * cin_per * kK;
+
+    float acc = 0.0f;
+    for (int64_t ci = 0; ci < cin_per; ++ci) {
+        const float* xp = X + x_base + ci * L;
+        const float* wp = Wt + w_base + ci * kK;
+        for (int64_t kk = 0; kk < kK; ++kk) {
+            const int64_t li = lo * kStride - kPad + kk * kDilation;
+            if (li >= 0 && li < L) {
+                acc += xp[li] * wp[kk];
+            }
+        }
+    }
+    Y[idx] = acc;
+}
+
+}  // namespace
+
+void launch_gpu_implementation(
+    void* output,
+    void* X,
+    void* Wt,
+    int64_t B,
+    int64_t Cin,
+    int64_t L,
+    int64_t Cout)
+{
+    const int64_t Lout = (L + 2 * kPad - kDilation * (kK - 1) - 1) / kStride + 1;
+    const int64_t n = B * Cout * Lout;
+    const dim3 grid(static_cast<unsigned>((n + THREADS - 1) / THREADS));
+    conv1d_067_kernel<<<grid, THREADS>>>(
+        static_cast<const float*>(X),
+        static_cast<const float*>(Wt),
+        static_cast<float*>(output),
+        B, Cin, L, Cout, Lout);
+}
