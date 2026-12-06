@@ -46,9 +46,11 @@ __global__ void frob_scale_kernel(
     int64_t n)
 {
     const float inv = static_cast<float>(1.0 / sqrt(g_frob_sum));
-    const int64_t idx =
-        static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (idx < n) {
+    const int64_t stride =
+        static_cast<int64_t>(gridDim.x) * blockDim.x;
+    for (int64_t idx =
+             static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         idx < n; idx += stride) {
         Y[idx] = X[idx] * inv;
     }
 }

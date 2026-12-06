@@ -12,7 +12,7 @@ __global__ void elu_kernel(
         static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (idx < n) {
         const float x = X[idx];
-        Y[idx] = x > 0.0f ? x : expf(x) - 1.0f;
+        Y[idx] = x > 0.0f ? x : expm1f(x);
     }
 }
 

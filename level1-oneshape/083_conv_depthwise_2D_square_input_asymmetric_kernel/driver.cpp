@@ -18,6 +18,20 @@ void launch_gpu_implementation(
 
 namespace {
 
+bool kb_close(const torch::Tensor& out, const torch::Tensor& ref, float tol) {
+    if (!torch::isfinite(out).all().item<bool>()) {
+        return false;
+    }
+    if (!torch::isfinite(ref).all().item<bool>()) {
+        return torch::allclose(out, ref, tol, tol);
+    }
+    const double scale = ref.abs().max().item<double>();
+    if (scale == 0.0) {
+        return torch::allclose(out, ref, tol, tol);
+    }
+    return torch::allclose(out / scale, ref / scale, tol, tol);
+}
+
 constexpr float kTol = 1e-2f;
 constexpr int kWarmup = 5;
 constexpr int kTrials = 10;
@@ -34,10 +48,15 @@ constexpr int64_t kCout = 8;
 const auto kOpts =
     torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
 
+static float g_kb_scale = 1.0f;
+
 torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
     auto t = torch::randn(dims, kOpts);
     if (offset != 0.0f) {
         t.add_(offset);
+    }
+    if (g_kb_scale != 1.0f) {
+        t.mul_(g_kb_scale);
     }
     return t;
 }
@@ -51,7 +70,7 @@ bool verify(float offset) {
         out.data_ptr(), X.data_ptr(), Wt.data_ptr(), kB, kCin, kH, kW, kCout);
     cudaDeviceSynchronize();
 
-    if (torch::allclose(out, ref, kTol, kTol)) {
+    if (kb_close(out, ref, kTol)) {
         return true;
     }
     std::printf("FAIL B=%lld,Cin=%lld,H=%lld,W=%lld,Cout=%lld offset=%g maxdiff=%g\n",
@@ -117,11 +136,26 @@ int main() {
     torch::manual_seed(42);
     at::globalContext().setAllowTF32CuDNN(false);
 
-    const int total = static_cast<int>(sizeof(kOffsets) / sizeof(kOffsets[0]));
+    const int standard_total =
+        static_cast<int>(sizeof(kOffsets) / sizeof(kOffsets[0]));
     int passed = 0;
     for (float offset : kOffsets) {
         passed += verify(offset);
     }
+
+    const float kb_scales[] = {1e5f, 1e-9f};
+    const int scaled_total =
+        static_cast<int>(sizeof(kb_scales) / sizeof(kb_scales[0]));
+    for (float kb_scale : kb_scales) {
+        g_kb_scale = kb_scale;
+        const bool kb_ok = verify(0.0f);
+        std::printf("KB_SCALED scale=%g result=%s\n", kb_scale,
+                    kb_ok ? "PASS" : "FAIL");
+        passed += kb_ok ? 1 : 0;
+    }
+    g_kb_scale = 1.0f;
+
+    const int total = standard_total + scaled_total;
     if (passed != total) {
         std::printf("failed: %d/%d checks\n", passed, total);
         return 1;
