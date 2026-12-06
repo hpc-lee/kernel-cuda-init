@@ -41,6 +41,12 @@ g++ driver.cpp init.o -o run \
 | level1 (多 shape) | 001-100 完成 |
 | level1-oneshape (单 shape) | 001-100 完成 |
 
+## 新算子任务
+
+新增算子必须遵守 `templates/README.md` 的契约，从 `templates/` 复制
+`driver.cpp`（逐元素或 reduction-like）、`init.cu` 和 `ncu_driver.cpp`
+骨架，并保留输出毒值覆盖、整数哨兵、缩放用例与尖峰用例。
+
 ## 算子语义
 
 对齐 [KernelBench](https://github.com/ScalingIntelligence/KernelBench) 官方 Level 1 定义，CUDA 实现为自研。

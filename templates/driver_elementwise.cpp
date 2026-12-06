@@ -1,0 +1,185 @@
+// Template for elementwise operators (one output element per input element).
+// Copy to level1-oneshape/<id>_<name>/driver.cpp and replace every
+// TODO(new operator) marker. Keep the verification logic unchanged.
+#include <torch/torch.h>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <vector>
+
+// TODO(new operator): declare the operator's launch signature.
+void launch_gpu_implementation(
+    void* output,
+    void* X,
+    int64_t M,
+    int64_t N);
+
+namespace {
+
+void kb_poison(torch::Tensor& t) {
+    if (t.scalar_type() == torch::kFloat16 || t.scalar_type() == torch::kFloat32 ||
+        t.scalar_type() == torch::kFloat64) {
+        t.fill_(std::numeric_limits<double>::quiet_NaN());
+    } else {
+        t.fill_(std::numeric_limits<int64_t>::min());
+    }
+}
+
+bool kb_close(const torch::Tensor& out, const torch::Tensor& ref, float tol) {
+    if (!torch::isfinite(out).all().item<bool>()) {
+        return false;
+    }
+    if (!torch::isfinite(ref).all().item<bool>()) {
+        return torch::allclose(out, ref, tol, tol);
+    }
+    const double scale = ref.abs().max().item<double>();
+    if (scale == 0.0) {
+        return torch::allclose(out, ref, tol, tol);
+    }
+    return torch::allclose(out / scale, ref / scale, tol, tol);
+}
+
+constexpr float kTol = 1e-2f;
+constexpr int kWarmup = 5;
+constexpr int kTrials = 10;
+
+const float kOffsets[] = {0.0f, 10.0f};
+constexpr int64_t kShape = 2048;
+
+// TODO(new operator): replace with this operator's fixed shape.
+constexpr int64_t kM = kShape;
+constexpr int64_t kN = 65536;
+
+const auto kOpts =
+    torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+
+static float g_kb_scale = 1.0f;
+
+#define kb_randn(...) ([&]() { \
+    auto _kb_t = torch::randn(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+#define kb_rand(...) ([&]() { \
+    auto _kb_t = torch::rand(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+
+
+torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
+    auto t = kb_randn(dims, kOpts);
+    if (offset != 0.0f) {
+        t.add_(offset);
+    }
+    return t;
+}
+
+bool verify(float offset) {
+    // TODO(new operator): build every input tensor with input(...).
+    auto X = input({kM, kN}, offset);
+    // TODO(new operator): replace torch::relu with the operator's reference.
+    auto ref = torch::relu(X);
+    auto out = torch::empty_like(ref);
+    kb_poison(out);
+    // TODO(new operator): pass every input and the shape arguments.
+    launch_gpu_implementation(
+        out.data_ptr(), X.data_ptr(), kM, kN);
+    cudaDeviceSynchronize();
+
+    if (kb_close(out, ref, kTol)) {
+        return true;
+    }
+    std::printf("FAIL M=%lld,N=%lld offset=%g maxdiff=%g\n",
+                (long long)kM, (long long)kN, offset,
+                (out - ref).abs().max().item<float>());
+    return false;
+}
+
+double bench() {
+    auto X = input({kM, kN}, 0.0f);
+    auto ref = torch::relu(X);
+    // bench() may use zeros: the timing path does not check coverage.
+    auto out = torch::zeros_like(ref);
+
+    for (int i = 0; i < kWarmup; ++i) {
+    launch_gpu_implementation(
+        out.data_ptr(), X.data_ptr(), kM, kN);
+    }
+    cudaDeviceSynchronize();
+
+    cudaEvent_t start;
+    cudaEvent_t stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+
+    std::vector<double> times;
+    for (int i = 0; i < kTrials; ++i) {
+        cudaEventRecord(start);
+    launch_gpu_implementation(
+        out.data_ptr(), X.data_ptr(), kM, kN);
+        cudaEventRecord(stop);
+        cudaEventSynchronize(stop);
+        float ms = 0.0f;
+        cudaEventElapsedTime(&ms, start, stop);
+        times.push_back(ms);
+    }
+
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop);
+
+    std::sort(times.begin(), times.end());
+    const size_t mid = times.size() / 2;
+    return times.size() % 2 == 0 ? 0.5 * (times[mid - 1] + times[mid])
+                                 : times[mid];
+}
+
+void print_bench_line(double ms) {
+    char key[256];
+    char params[512];
+    std::snprintf(key, sizeof(key), "M=%lld,N=%lld", (long long)kM, (long long)kN);
+    std::snprintf(params, sizeof(params), "{\"M\":%lld,\"N\":%lld}", (long long)kM, (long long)kN);
+    // TODO(new operator): update the bytes formula and ncu_argv.
+    const long long bytes = 2LL * kM * kN * 4LL;
+    std::printf(
+        "BENCH_LINE {\"key\":\"%s\",\"e2e_ms\":%.6f,\"params\":%s,"
+        "\"bytes\":%lld,\"ncu_argv\":[\"%lld\",\"%lld\"]}\n",
+        key, ms, params, bytes, (long long)kM, (long long)kN);
+}
+
+}  // namespace
+
+int main() {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    torch::manual_seed(42);
+
+    const int standard_total =
+        static_cast<int>(sizeof(kOffsets) / sizeof(kOffsets[0]));
+    int passed = 0;
+    for (float offset : kOffsets) {
+        passed += verify(offset);
+    }
+
+    const float kb_scales[] = {1e5f, 1e-9f};
+    const int scaled_total =
+        static_cast<int>(sizeof(kb_scales) / sizeof(kb_scales[0]));
+    for (float kb_scale : kb_scales) {
+        g_kb_scale = kb_scale;
+        const bool kb_ok = verify(0.0f);
+        std::printf("KB_SCALED scale=%g result=%s\n", kb_scale,
+                    kb_ok ? "PASS" : "FAIL");
+        passed += kb_ok ? 1 : 0;
+    }
+    g_kb_scale = 1.0f;
+
+    const int total = standard_total + scaled_total;
+    if (passed != total) {
+        std::printf("failed: %d/%d checks\n", passed, total);
+        return 1;
+    }
+    std::printf("passed: %d/%d checks\n", passed, total);
+
+    print_bench_line(bench());
+    return 0;
+}
