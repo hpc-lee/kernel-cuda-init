@@ -32,15 +32,22 @@ constexpr int64_t kShape = 2048;
 
 static float g_kb_scale = 1.0f;
 
+#define kb_randn(...) ([&]() { \
+    auto _kb_t = torch::randn(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+#define kb_rand(...) ([&]() { \
+    auto _kb_t = torch::rand(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+
+
 torch::Tensor input(int64_t rows, int64_t cols, float offset) {
-    auto t = torch::randn(
+    auto t = kb_randn(
         {rows, cols},
         torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA));
     if (offset != 0.0f) {
         t.add_(offset);
-    }
-    if (g_kb_scale != 1.0f) {
-        t.mul_(g_kb_scale);
     }
     return t;
 }

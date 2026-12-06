@@ -51,21 +51,28 @@ const auto kOpts =
 
 static float g_kb_scale = 1.0f;
 
+#define kb_randn(...) ([&]() { \
+    auto _kb_t = torch::randn(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+#define kb_rand(...) ([&]() { \
+    auto _kb_t = torch::rand(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+
+
 torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
-    auto t = torch::randn(dims, kOpts);
+    auto t = kb_randn(dims, kOpts);
     if (offset != 0.0f) {
         t.add_(offset);
-    }
-    if (g_kb_scale != 1.0f) {
-        t.mul_(g_kb_scale);
     }
     return t;
 }
 
 bool verify(float offset) {
     auto X = input({kB, kCin, kH, kW}, offset);
-    auto Wt = torch::randn({kCout, kCin / 1, 11, 11}, kOpts) * kWeightScale;
-    auto Bias = torch::randn({kCout}, kOpts) * kWeightScale;
+    auto Wt = kb_randn({kCout, kCin / 1, 11, 11}, kOpts) * kWeightScale;
+    auto Bias = kb_randn({kCout}, kOpts) * kWeightScale;
     auto ref = torch::conv2d(X, Wt, Bias, at::IntArrayRef({4, 4}), at::IntArrayRef({2, 2}), at::IntArrayRef({1, 1}), 1);
     auto out = torch::zeros_like(ref);
     launch_gpu_implementation(
@@ -83,8 +90,8 @@ bool verify(float offset) {
 
 double bench() {
     auto X = input({kB, kCin, kH, kW}, 0.0f);
-    auto Wt = torch::randn({kCout, kCin / 1, 11, 11}, kOpts) * kWeightScale;
-    auto Bias = torch::randn({kCout}, kOpts) * kWeightScale;
+    auto Wt = kb_randn({kCout, kCin / 1, 11, 11}, kOpts) * kWeightScale;
+    auto Bias = kb_randn({kCout}, kOpts) * kWeightScale;
     auto ref = torch::conv2d(X, Wt, Bias, at::IntArrayRef({4, 4}), at::IntArrayRef({2, 2}), at::IntArrayRef({1, 1}), 1);
     auto out = torch::zeros_like(ref);
 

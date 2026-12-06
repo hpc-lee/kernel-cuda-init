@@ -44,20 +44,27 @@ const auto kOpts =
 
 static float g_kb_scale = 1.0f;
 
+#define kb_randn(...) ([&]() { \
+    auto _kb_t = torch::randn(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+#define kb_rand(...) ([&]() { \
+    auto _kb_t = torch::rand(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+
+
 torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
-    auto t = torch::rand(dims, kOpts);
+    auto t = kb_rand(dims, kOpts);
     if (offset != 0.0f) {
         t.mul_(0.5f);
-    }
-    if (g_kb_scale != 1.0f) {
-        t.mul_(g_kb_scale);
     }
     return t;
 }
 
 bool verify(float offset) {
     auto X = input({kRows, kCols}, offset);
-    auto mask = torch::rand({kRows, kCols}, kOpts) < 0.5f;
+    auto mask = kb_rand({kRows, kCols}, kOpts) < 0.5f;
     auto ref = torch::cumsum(X * mask, 1);
     auto out = torch::zeros_like(ref);
     launch_gpu_implementation(
@@ -75,7 +82,7 @@ bool verify(float offset) {
 
 double bench() {
     auto X = input({kRows, kCols}, 0.0f);
-    auto mask = torch::rand({kRows, kCols}, kOpts) < 0.5f;
+    auto mask = kb_rand({kRows, kCols}, kOpts) < 0.5f;
     auto ref = torch::cumsum(X * mask, 1);
     auto out = torch::zeros_like(ref);
 

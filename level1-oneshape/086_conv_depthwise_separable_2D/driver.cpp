@@ -52,21 +52,28 @@ const auto kOpts =
 
 static float g_kb_scale = 1.0f;
 
+#define kb_randn(...) ([&]() { \
+    auto _kb_t = torch::randn(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+#define kb_rand(...) ([&]() { \
+    auto _kb_t = torch::rand(__VA_ARGS__); \
+    if (g_kb_scale != 1.0f) { _kb_t.mul_(g_kb_scale); } \
+    return _kb_t; }())
+
+
 torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
-    auto t = torch::randn(dims, kOpts);
+    auto t = kb_randn(dims, kOpts);
     if (offset != 0.0f) {
         t.add_(offset);
-    }
-    if (g_kb_scale != 1.0f) {
-        t.mul_(g_kb_scale);
     }
     return t;
 }
 
 bool verify(float offset) {
     auto X = input({kB, kCin, kH, kW}, offset);
-    auto Wd = torch::randn({kCin, 1, 3, 3}, kOpts) * kWeightScale;
-    auto Wp = torch::randn({kCout, kCin, 1, 1}, kOpts) * kPointScale;
+    auto Wd = kb_randn({kCin, 1, 3, 3}, kOpts) * kWeightScale;
+    auto Wp = kb_randn({kCout, kCin, 1, 1}, kOpts) * kPointScale;
     auto h = torch::conv2d(X, Wd, torch::Tensor(), at::IntArrayRef({1, 1}), at::IntArrayRef({1, 1}), at::IntArrayRef({1, 1}), kCin);
     auto ref = torch::conv2d(h, Wp, torch::Tensor(), at::IntArrayRef({1, 1}), at::IntArrayRef({0, 0}), at::IntArrayRef({1, 1}), 1);
     auto out = torch::zeros_like(ref);
@@ -86,8 +93,8 @@ bool verify(float offset) {
 
 double bench() {
     auto X = input({kB, kCin, kH, kW}, 0.0f);
-    auto Wd = torch::randn({kCin, 1, 3, 3}, kOpts) * kWeightScale;
-    auto Wp = torch::randn({kCout, kCin, 1, 1}, kOpts) * kPointScale;
+    auto Wd = kb_randn({kCin, 1, 3, 3}, kOpts) * kWeightScale;
+    auto Wp = kb_randn({kCout, kCin, 1, 1}, kOpts) * kPointScale;
     auto h = torch::conv2d(X, Wd, torch::Tensor(), at::IntArrayRef({1, 1}), at::IntArrayRef({1, 1}), at::IntArrayRef({1, 1}), kCin);
     auto ref = torch::conv2d(h, Wp, torch::Tensor(), at::IntArrayRef({1, 1}), at::IntArrayRef({0, 0}), at::IntArrayRef({1, 1}), 1);
     auto out = torch::zeros_like(ref);
