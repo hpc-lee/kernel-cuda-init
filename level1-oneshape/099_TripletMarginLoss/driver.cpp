@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 void launch_gpu_implementation(
@@ -17,6 +18,15 @@ void launch_gpu_implementation(
     float eps);
 
 namespace {
+
+void kb_poison(torch::Tensor& t) {
+    if (t.scalar_type() == torch::kFloat16 || t.scalar_type() == torch::kFloat32 ||
+        t.scalar_type() == torch::kFloat64) {
+        t.fill_(std::numeric_limits<double>::quiet_NaN());
+    } else {
+        t.fill_(std::numeric_limits<int64_t>::min());
+    }
+}
 
 bool kb_close(const torch::Tensor& out, const torch::Tensor& ref, float tol) {
     if (!torch::isfinite(out).all().item<bool>()) {
@@ -73,7 +83,8 @@ bool verify(float offset) {
     auto ref = (((A - P + kEps).pow(2)).sum(1).sqrt() -
                                       ((A - N + kEps).pow(2)).sum(1).sqrt() + kMargin)
                                          .clamp_min(0.0f).mean();
-    auto out = torch::zeros_like(ref);
+    auto out = torch::empty_like(ref);
+    kb_poison(out);
     launch_gpu_implementation(
         out.data_ptr(), A.data_ptr(), P.data_ptr(), N.data_ptr(),
         kRows, kCols, kMargin, kEps);

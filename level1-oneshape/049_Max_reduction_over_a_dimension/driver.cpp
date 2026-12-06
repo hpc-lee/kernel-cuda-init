@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 void launch_gpu_implementation(
@@ -14,6 +15,42 @@ void launch_gpu_implementation(
     int64_t D2);
 
 namespace {
+
+static int g_kb_spike_trial = 0;
+static int64_t g_kb_spike_seq = 0;
+
+void kb_apply_spike(torch::Tensor& t, int trial, int64_t seq) {
+    if (t.scalar_type() != torch::kFloat32) {
+        return;
+    }
+    auto flat = t.flatten();
+    const int64_t n = flat.numel();
+    if (n == 0) {
+        return;
+    }
+    const int64_t phase = (trial * 5) % 16;
+    auto idx = torch::arange(
+        phase, n, 16, flat.options().dtype(torch::kInt64));
+    if (idx.numel() > 0) {
+        flat.index_fill_(0, idx, 100.0f);
+    }
+    const uint64_t h =
+        static_cast<uint64_t>(trial) * 1315423911u +
+        static_cast<uint64_t>(seq + 1) * 2654435761u;
+    auto one = torch::tensor(
+        {static_cast<int64_t>(h % static_cast<uint64_t>(n))},
+        flat.options().dtype(torch::kInt64));
+    flat.index_fill_(0, one, 1e6f);
+}
+
+void kb_poison(torch::Tensor& t) {
+    if (t.scalar_type() == torch::kFloat16 || t.scalar_type() == torch::kFloat32 ||
+        t.scalar_type() == torch::kFloat64) {
+        t.fill_(std::numeric_limits<double>::quiet_NaN());
+    } else {
+        t.fill_(std::numeric_limits<int64_t>::min());
+    }
+}
 
 bool kb_close(const torch::Tensor& out, const torch::Tensor& ref, float tol) {
     if (!torch::isfinite(out).all().item<bool>()) {
@@ -60,13 +97,17 @@ torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
     if (offset != 0.0f) {
         t.add_(offset);
     }
+    if (g_kb_spike_trial > 0) {
+        kb_apply_spike(t, g_kb_spike_trial, g_kb_spike_seq++);
+    }
     return t;
 }
 
 bool verify(float offset) {
     auto X = input({kB, kD1, kD2}, offset);
     auto ref = std::get<0>(X.max(1));
-    auto out = torch::zeros_like(ref);
+    auto out = torch::empty_like(ref);
+    kb_poison(out);
     launch_gpu_implementation(
         out.data_ptr(), X.data_ptr(), kB, kD1, kD2);
     cudaDeviceSynchronize();
@@ -155,7 +196,17 @@ int main() {
     }
     g_kb_scale = 1.0f;
 
-    const int total = standard_total + scaled_total;
+    const int spike_total = 3;
+    for (int kb_trial = 1; kb_trial <= spike_total; ++kb_trial) {
+        g_kb_spike_trial = kb_trial;
+        const bool kb_ok = verify(0.0f);
+        std::printf("KB_SPIKE trial=%d result=%s\n", kb_trial,
+                    kb_ok ? "PASS" : "FAIL");
+        passed += kb_ok ? 1 : 0;
+    }
+    g_kb_spike_trial = 0;
+
+    const int total = standard_total + scaled_total + spike_total;
     if (passed != total) {
         std::printf("failed: %d/%d checks\n", passed, total);
         return 1;

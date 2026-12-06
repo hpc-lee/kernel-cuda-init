@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 void launch_gpu_implementation(
@@ -18,6 +19,15 @@ void launch_gpu_implementation(
     int64_t Cout);
 
 namespace {
+
+void kb_poison(torch::Tensor& t) {
+    if (t.scalar_type() == torch::kFloat16 || t.scalar_type() == torch::kFloat32 ||
+        t.scalar_type() == torch::kFloat64) {
+        t.fill_(std::numeric_limits<double>::quiet_NaN());
+    } else {
+        t.fill_(std::numeric_limits<int64_t>::min());
+    }
+}
 
 bool kb_close(const torch::Tensor& out, const torch::Tensor& ref, float tol) {
     if (!torch::isfinite(out).all().item<bool>()) {
@@ -74,7 +84,8 @@ bool verify(float offset) {
     auto X = input({kB, kCin, kD, kH, kW}, offset);
     auto Wt = kb_randn({kCin, kCout / 1, 3, 3, 3}, kOpts) * kWeightScale;
     auto ref = torch::conv_transpose3d(X, Wt, torch::Tensor(), at::IntArrayRef({2, 2, 2}), at::IntArrayRef({1, 1, 1}), at::IntArrayRef({0, 0, 0}), 1, at::IntArrayRef({2, 2, 2}));
-    auto out = torch::zeros_like(ref);
+    auto out = torch::empty_like(ref);
+    kb_poison(out);
     launch_gpu_implementation(
         out.data_ptr(), X.data_ptr(), Wt.data_ptr(), kB, kCin, kD, kH, kW, kCout);
     cudaDeviceSynchronize();
