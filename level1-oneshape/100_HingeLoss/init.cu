@@ -17,7 +17,8 @@ __global__ void hinge_reset_kernel()
 __global__ void hinge_reduce_kernel(
     const float* __restrict__ P,
     const float* __restrict__ T,
-    int64_t n)
+    int64_t n,
+    int64_t cols)
 {
     __shared__ double buf[THREADS];
 
@@ -25,7 +26,8 @@ __global__ void hinge_reduce_kernel(
     double s = 0.0;
     for (int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          i < n; i += stride) {
-        const double v = 1.0 - static_cast<double>(P[i]) * T[i];
+        const double v =
+            1.0 - static_cast<double>(P[i]) * T[i % cols];
         s += v > 0.0 ? v : 0.0;
     }
     buf[threadIdx.x] = s;
@@ -54,8 +56,10 @@ void launch_gpu_implementation(
     void* output,
     void* P,
     void* T,
-    int64_t n)
+    int64_t rows,
+    int64_t cols)
 {
+    const int64_t n = rows * cols;
     const int blocks =
         static_cast<int>((n + THREADS - 1) / THREADS) < 65535
             ? static_cast<int>((n + THREADS - 1) / THREADS)
@@ -64,7 +68,8 @@ void launch_gpu_implementation(
     hinge_reduce_kernel<<<blocks, THREADS>>>(
         static_cast<const float*>(P),
         static_cast<const float*>(T),
-        n);
+        n,
+        cols);
     hinge_finalize_kernel<<<1, 1>>>(
         static_cast<float*>(output),
         static_cast<double>(n));

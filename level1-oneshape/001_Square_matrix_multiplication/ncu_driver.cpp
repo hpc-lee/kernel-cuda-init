@@ -8,7 +8,7 @@
 void launch_gpu_implementation(void* output, void* A, void* B, int64_t N);
 
 int main(int argc, char** argv) {
-    int64_t N = 2048;
+    int64_t N = 4096;
     if (argc >= 2) {
         N = std::strtoll(argv[1], nullptr, 10);
     }

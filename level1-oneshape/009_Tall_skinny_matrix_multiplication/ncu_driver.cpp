@@ -31,11 +31,11 @@ torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    int64_t sM = 2048;
+    int64_t sM = 32768;
     if (argc > 1) sM = std::strtoll(argv[1], nullptr, 10);
-    int64_t sK = 16;
+    int64_t sK = 32;
     if (argc > 2) sK = std::strtoll(argv[2], nullptr, 10);
-    int64_t sN = 2048;
+    int64_t sN = 32768;
     if (argc > 3) sN = std::strtoll(argv[3], nullptr, 10);
     if (sM <= 0 || sK <= 0 || sN <= 0) {
         std::fprintf(stderr, "ncu_driver: invalid shape\n");

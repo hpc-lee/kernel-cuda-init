@@ -11,7 +11,8 @@ void launch_gpu_implementation(
     void* output,
     void* P,
     void* T,
-    int64_t n);
+    int64_t rows,
+    int64_t cols);
 
 namespace {
 
@@ -51,18 +52,48 @@ void kb_poison(torch::Tensor& t) {
     }
 }
 
+bool kb_all_finite(const torch::Tensor& t) {
+    auto flat = t.flatten();
+    const int64_t n = flat.numel();
+    const int64_t chunk = 1 << 22;
+    for (int64_t start = 0; start < n; start += chunk) {
+        const int64_t len = (n - start < chunk) ? (n - start) : chunk;
+        if (!torch::isfinite(flat.narrow(0, start, len)).all().item<bool>()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool kb_close(const torch::Tensor& out, const torch::Tensor& ref, float tol) {
-    if (!torch::isfinite(out).all().item<bool>()) {
+    if (!kb_all_finite(out)) {
         return false;
     }
-    if (!torch::isfinite(ref).all().item<bool>()) {
+    if (!kb_all_finite(ref)) {
         return torch::allclose(out, ref, tol, tol);
     }
-    const double scale = ref.abs().max().item<double>();
+    auto ref_flat = ref.flatten();
+    const int64_t n = ref_flat.numel();
+    const int64_t chunk = 1 << 22;
+    double scale = 0.0;
+    for (int64_t start = 0; start < n; start += chunk) {
+        const int64_t len = (n - start < chunk) ? (n - start) : chunk;
+        scale = std::max(
+            scale, ref_flat.narrow(0, start, len).abs().max().item<double>());
+    }
     if (scale == 0.0) {
         return torch::allclose(out, ref, tol, tol);
     }
-    return torch::allclose(out / scale, ref / scale, tol, tol);
+    auto out_flat = out.flatten();
+    for (int64_t start = 0; start < n; start += chunk) {
+        const int64_t len = (n - start < chunk) ? (n - start) : chunk;
+        auto o = out_flat.narrow(0, start, len) / scale;
+        auto r = ref_flat.narrow(0, start, len) / scale;
+        if (!torch::allclose(o, r, tol, tol)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 constexpr float kTol = 1e-2f;
@@ -70,7 +101,7 @@ constexpr int kWarmup = 5;
 constexpr int kTrials = 10;
 
 const float kOffsets[] = {0.0f, 10.0f};
-constexpr int64_t kShape = 2048;
+constexpr int64_t kShape = 32768;
 
 constexpr int64_t kRows = kShape;
 constexpr int64_t kCols = 32768;
@@ -103,14 +134,14 @@ torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
 
 bool verify(float offset) {
     auto P = input({kRows, kCols}, offset);
-    auto T = (torch::randint(0, 2, {kRows, kCols},
+    auto T = (torch::randint(0, 2, {kCols},
                              kOpts.dtype(torch::kLong)) * 2 - 1)
                      .to(torch::kFloat32);
     auto ref = (1.0f - P * T).clamp_min(0.0f).mean();
     auto out = torch::empty_like(ref);
     kb_poison(out);
     launch_gpu_implementation(
-        out.data_ptr(), P.data_ptr(), T.data_ptr(), kRows * kCols);
+        out.data_ptr(), P.data_ptr(), T.data_ptr(), kRows, kCols);
     cudaDeviceSynchronize();
 
     if (kb_close(out, ref, kTol)) {
@@ -124,7 +155,7 @@ bool verify(float offset) {
 
 double bench() {
     auto P = input({kRows, kCols}, 0.0f);
-    auto T = (torch::randint(0, 2, {kRows, kCols},
+    auto T = (torch::randint(0, 2, {kCols},
                              kOpts.dtype(torch::kLong)) * 2 - 1)
                      .to(torch::kFloat32);
     auto ref = (1.0f - P * T).clamp_min(0.0f).mean();
@@ -132,7 +163,7 @@ double bench() {
 
     for (int i = 0; i < kWarmup; ++i) {
     launch_gpu_implementation(
-        out.data_ptr(), P.data_ptr(), T.data_ptr(), kRows * kCols);
+        out.data_ptr(), P.data_ptr(), T.data_ptr(), kRows, kCols);
     }
     cudaDeviceSynchronize();
 
@@ -145,7 +176,7 @@ double bench() {
     for (int i = 0; i < kTrials; ++i) {
         cudaEventRecord(start);
     launch_gpu_implementation(
-        out.data_ptr(), P.data_ptr(), T.data_ptr(), kRows * kCols);
+        out.data_ptr(), P.data_ptr(), T.data_ptr(), kRows, kCols);
         cudaEventRecord(stop);
         cudaEventSynchronize(stop);
         float ms = 0.0f;

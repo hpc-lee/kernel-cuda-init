@@ -30,7 +30,7 @@ torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    int64_t sBatch = 16;
+    int64_t sBatch = 128;
     if (argc > 1) sBatch = std::strtoll(argv[1], nullptr, 10);
     int64_t sM = 512;
     if (argc > 2) sM = std::strtoll(argv[2], nullptr, 10);

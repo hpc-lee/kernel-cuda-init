@@ -9,7 +9,8 @@ void launch_gpu_implementation(
     void* output,
     void* P,
     void* T,
-    int64_t n);
+    int64_t rows,
+    int64_t cols);
 
 namespace {
 
@@ -29,7 +30,7 @@ torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    int64_t sRows = 2048;
+    int64_t sRows = 32768;
     if (argc > 1) sRows = std::strtoll(argv[1], nullptr, 10);
     int64_t sCols = 32768;
     if (argc > 2) sCols = std::strtoll(argv[2], nullptr, 10);
@@ -42,13 +43,13 @@ int main(int argc, char** argv) {
         torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
     torch::manual_seed(0);
     auto P = input({sRows, sCols}, 0.0f);
-    auto T = (torch::randint(0, 2, {sRows, sCols},
+    auto T = (torch::randint(0, 2, {sCols},
                              kOpts.dtype(torch::kLong)) * 2 - 1)
                      .to(torch::kFloat32);
     auto out = torch::empty(at::IntArrayRef({}), opts);
     (void)cudaGetLastError();
     launch_gpu_implementation(
-        out.data_ptr(), P.data_ptr(), T.data_ptr(), sRows * sCols);
+        out.data_ptr(), P.data_ptr(), T.data_ptr(), sRows, sCols);
     const cudaError_t err = cudaDeviceSynchronize();
     if (err != cudaSuccess) {
         std::fprintf(stderr, "ncu_driver: CUDA error: %s\n",

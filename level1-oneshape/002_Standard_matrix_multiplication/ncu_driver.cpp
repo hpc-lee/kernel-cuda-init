@@ -14,9 +14,9 @@ void launch_gpu_implementation(
     int64_t N);
 
 int main(int argc, char** argv) {
-    int64_t M = 1024;
-    int64_t K = 4096;
-    int64_t N = 2048;
+    int64_t M = 2048;
+    int64_t K = 8192;
+    int64_t N = 4096;
     if (argc >= 4) {
         M = std::strtoll(argv[1], nullptr, 10);
         K = std::strtoll(argv[2], nullptr, 10);

@@ -34,7 +34,7 @@ torch::Tensor target(int64_t rows, int64_t classes) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    int64_t sRows = 2048;
+    int64_t sRows = 32768;
     if (argc > 1) sRows = std::strtoll(argv[1], nullptr, 10);
     int64_t sClasses = 4096;
     if (argc > 2) sClasses = std::strtoll(argv[2], nullptr, 10);

@@ -6,7 +6,7 @@ namespace {
 constexpr int WARP = 32;
 constexpr int WARPS_PER_BLOCK = 4;
 constexpr int THREADS = WARP * WARPS_PER_BLOCK;
-constexpr int MAX_ELEMS_PER_LANE = 8;
+constexpr int MAX_ELEMS_PER_LANE = 32;
 
 __global__ void sdpa_kernel(
     const float* __restrict__ Q,
