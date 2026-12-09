@@ -1,5 +1,6 @@
 #include <torch/torch.h>
 #include <cuda_runtime.h>
+#include <cuda_profiler_api.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -57,9 +58,11 @@ int main(int argc, char** argv) {
     auto Bias = torch::randn({sCout}, kOpts) * kWeightScale;
     auto out = torch::empty({sB, sCout, (sH + 2 * 2 - 1 * (11 - 1) - 1) / 4 + 1, (sW + 2 * 2 - 1 * (11 - 1) - 1) / 4 + 1}, opts);
     (void)cudaGetLastError();
+    cudaProfilerStart();
     launch_gpu_implementation(
         out.data_ptr(), X.data_ptr(), Wt.data_ptr(), Bias.data_ptr(), sB, sCin, sH, sW, sCout);
     const cudaError_t err = cudaDeviceSynchronize();
+    cudaProfilerStop();
     if (err != cudaSuccess) {
         std::fprintf(stderr, "ncu_driver: CUDA error: %s\n",
                      cudaGetErrorString(err));

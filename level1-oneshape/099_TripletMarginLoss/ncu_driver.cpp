@@ -1,5 +1,6 @@
 #include <torch/torch.h>
 #include <cuda_runtime.h>
+#include <cuda_profiler_api.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -51,10 +52,12 @@ int main(int argc, char** argv) {
     auto N = input({sRows, sCols}, 0.0f);
     auto out = torch::empty(at::IntArrayRef({}), opts);
     (void)cudaGetLastError();
+    cudaProfilerStart();
     launch_gpu_implementation(
         out.data_ptr(), A.data_ptr(), P.data_ptr(), N.data_ptr(),
         sRows, sCols, kMargin, kEps);
     const cudaError_t err = cudaDeviceSynchronize();
+    cudaProfilerStop();
     if (err != cudaSuccess) {
         std::fprintf(stderr, "ncu_driver: CUDA error: %s\n",
                      cudaGetErrorString(err));
