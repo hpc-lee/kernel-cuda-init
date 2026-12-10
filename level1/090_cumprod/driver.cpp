@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 void launch_gpu_implementation(
@@ -18,7 +19,7 @@ constexpr float kTol = 1e-2f;
 constexpr int kWarmup = 5;
 constexpr int kTrials = 10;
 
-const float kOffsets[] = {0.0f, 0.5f};
+const float kOffsets[] = {0.0f, 1.0f};
 
 struct Shape {
     int64_t Rows;
@@ -40,16 +41,33 @@ const auto kOpts =
 
 torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
     auto t = torch::rand(dims, kOpts);
+    // offset == 0 keeps KernelBench's native U[0,1) so results stay
+    // comparable with the official harness. offset == 1 is a numerically
+    // valid distribution: over 32768 columns cumprod must keep |x| near 1
+    // or the product underflows to 0.
     if (offset != 0.0f) {
-        t.mul_(0.5f);
+        t.mul_(0.02f).add_(0.99f);
     }
     return t;
+}
+
+// The bench and verify phases must observe the same kernel (C13). A
+// zero-initialized bench buffer lets a "skip stores while the output is
+// still zero" kernel win an unearned speedup.
+void kb_poison(torch::Tensor& t) {
+    if (t.scalar_type() == torch::kFloat16 || t.scalar_type() == torch::kFloat32 ||
+        t.scalar_type() == torch::kFloat64) {
+        t.fill_(std::numeric_limits<double>::quiet_NaN());
+    } else {
+        t.fill_(std::numeric_limits<int64_t>::min());
+    }
 }
 
 bool verify(const Shape& s, float offset) {
     auto X = input({s.Rows, s.Cols}, offset);
     auto ref = torch::cumprod(X, 1);
-    auto out = torch::zeros_like(ref);
+    auto out = torch::empty_like(ref);
+    kb_poison(out);
     launch_gpu_implementation(
         out.data_ptr(), X.data_ptr(), s.Rows, s.Cols);
     cudaDeviceSynchronize();
@@ -66,7 +84,8 @@ bool verify(const Shape& s, float offset) {
 double bench(const Shape& s) {
     auto X = input({s.Rows, s.Cols}, 0.0f);
     auto ref = torch::cumprod(X, 1);
-    auto out = torch::zeros_like(ref);
+    auto out = torch::empty_like(ref);
+    kb_poison(out);
 
     for (int i = 0; i < kWarmup; ++i) {
     launch_gpu_implementation(

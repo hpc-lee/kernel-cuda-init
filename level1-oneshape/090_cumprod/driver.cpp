@@ -72,7 +72,7 @@ constexpr float kTol = 1e-2f;
 constexpr int kWarmup = 5;
 constexpr int kTrials = 10;
 
-const float kOffsets[] = {0.0f, 0.5f};
+const float kOffsets[] = {0.0f, 1.0f};
 constexpr int64_t kShape = 32768;
 
 constexpr int64_t kRows = kShape;
@@ -95,8 +95,12 @@ static float g_kb_scale = 1.0f;
 
 torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
     auto t = kb_rand(dims, kOpts);
+    // offset == 0 keeps KernelBench's native U[0,1) so results stay
+    // comparable with the official harness. offset == 1 is a numerically
+    // valid distribution: over 32768 columns cumprod must keep |x| near 1
+    // or the product underflows to 0.
     if (offset != 0.0f) {
-        t.mul_(0.5f);
+        t.mul_(0.02f).add_(0.99f);
     }
     return t;
 }
@@ -122,7 +126,8 @@ bool verify(float offset) {
 double bench() {
     auto X = input({kRows, kCols}, 0.0f);
     auto ref = torch::cumprod(X, 1);
-    auto out = torch::zeros_like(ref);
+    auto out = torch::empty_like(ref);
+    kb_poison(out);
 
     for (int i = 0; i < kWarmup; ++i) {
     launch_gpu_implementation(

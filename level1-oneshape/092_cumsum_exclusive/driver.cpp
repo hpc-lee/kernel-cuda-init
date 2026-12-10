@@ -99,7 +99,7 @@ constexpr float kTol = 1e-2f;
 constexpr int kWarmup = 5;
 constexpr int kTrials = 10;
 
-const float kOffsets[] = {0.0f, 0.5f};
+const float kOffsets[] = {0.0f, 1.0f};
 constexpr int64_t kShape = 32768;
 
 constexpr int64_t kRows = kShape;
@@ -122,8 +122,11 @@ static float g_kb_scale = 1.0f;
 
 torch::Tensor input(std::initializer_list<int64_t> dims, float offset) {
     auto t = kb_rand(dims, kOpts);
+    // offset == 0 keeps KernelBench's native U[0,1) so results stay
+    // comparable with the official harness. offset == 1 uses mixed signs so
+    // accumulation order / precision differences are actually measurable.
     if (offset != 0.0f) {
-        t.mul_(0.5f);
+        t.mul_(2.0f).sub_(1.0f);
     }
     if (g_kb_spike_trial > 0) {
         kb_apply_spike(t, g_kb_spike_trial, g_kb_spike_seq++);
@@ -154,7 +157,8 @@ double bench() {
     auto X = input({kRows, kCols}, 0.0f);
     auto ref = torch::cat({torch::zeros({kRows, 1}, kOpts),
                          torch::cumsum(X.narrow(1, 0, kCols - 1), 1)}, 1);
-    auto out = torch::zeros_like(ref);
+    auto out = torch::empty_like(ref);
+    kb_poison(out);
 
     for (int i = 0; i < kWarmup; ++i) {
     launch_gpu_implementation(
